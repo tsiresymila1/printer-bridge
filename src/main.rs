@@ -5,7 +5,7 @@ use axum::{
     extract::Request,
     http::{header, HeaderMap, HeaderValue, Method, StatusCode},
     middleware::{self, Next},
-    response::{IntoResponse, Response},
+    response::{Html, IntoResponse, Response},
     routing::{get, post},
     Json, Router,
 };
@@ -20,6 +20,8 @@ fn allowed_origins() -> Vec<String> {
     }) {
         v.push(origin_of(&url));
     }
+    // the built-in test page (GET /test) calls us from our own origin
+    v.extend(["http://127.0.0.1:9100".to_string(), "http://localhost:9100".to_string()]);
     v.extend(std::env::var("BRIDGE_ORIGINS").unwrap_or_default().split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()));
     v
 }
@@ -82,6 +84,7 @@ async fn main() {
     eprintln!("allowed origins: {origins:?}");
     let app = Router::new()
         .route("/health", get(|| async { "ok" }))
+        .route("/test", get(|| async { Html(include_str!("test.html")) }))
         .route("/Printer", post(printer).options(|| async {}))
         .layer(middleware::from_fn(move |req, next| guard(origins.clone(), req, next)));
     let addr = std::env::var("BRIDGE_ADDR").unwrap_or_else(|_| "127.0.0.1:9100".into());

@@ -1,0 +1,116 @@
+<!doctype html>
+<html lang="fr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Test imprimantes</title>
+<style>
+  *{box-sizing:border-box}
+  body{margin:0;font-family:sans-serif;background:#f3f5f8;color:#1b2430;padding:14px}
+  h1{margin:0 0 4px;font-size:1.5rem} h2{margin:0 0 10px;font-size:1.1rem}
+  .card{background:#fff;border-radius:12px;padding:14px;margin:12px 0;box-shadow:0 1px 3px #0002}
+  button{font-size:1.05rem;padding:.7rem 1.3rem;border:0;border-radius:10px;background:#185a9d;color:#fff;font-weight:600;margin:3px 3px 3px 0}
+  button.sec{background:#e3e8ef;color:#1b2430}
+  input,textarea{font-size:1rem;padding:.6rem;border:1px solid #b9c2cf;border-radius:8px;width:100%;margin:3px 0}
+  textarea{height:190px;font-family:monospace;font-size:.85rem}
+  .row{display:flex;gap:10px;flex-wrap:wrap} .row>*{flex:1;min-width:140px}
+  .pr{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 0;border-top:1px solid #e5e9ef}
+  .pr small{color:#5b6777;word-break:break-all}
+  #st{display:inline-block;padding:2px 10px;border-radius:12px;font-size:.9rem;background:#ccc}
+  #st.ok{background:#bdebc9} #st.ko{background:#f5c2c2}
+  pre{background:#101820;color:#cfe9d4;padding:10px;border-radius:8px;max-height:220px;overflow:auto;font-size:.8rem;white-space:pre-wrap;margin:6px 0 0}
+</style></head>
+<body>
+<h1>Test imprimantes <span id="st">…</span></h1>
+<small>Bridge : <code id="base"></code></small>
+
+<div class="card">
+  <h2>1. Imprimantes détectées (USB / Bluetooth appairé)</h2>
+  <button onclick="scan()">Rechercher</button>
+  <div id="list"><small>Appuie sur « Rechercher ».</small></div>
+</div>
+
+<div class="card">
+  <h2>2. Imprimante réseau (TCP, ex. port 9100)</h2>
+  <div class="row"><input id="host" placeholder="IP, ex. 192.168.1.50"><input id="port" value="9100" inputmode="numeric"></div>
+  <button onclick="net()">Imprimer un test</button>
+</div>
+
+<div class="card">
+  <h2>3. Contenu du ticket (JSON ESC/POS)</h2>
+  <textarea id="content" spellcheck="false"></textarea>
+  <button class="sec" onclick="reset()">Remettre l'exemple</button>
+  <small>Types : text, row, qrcode, barcode, image, feed, divider, cut, raw, init.</small>
+</div>
+
+<div class="card"><h2>Journal</h2><button class="sec" onclick="log.textContent=''">Effacer</button><pre id="log"></pre></div>
+
+<script>
+var BASE = window.BRIDGE_URL || (location.protocol.indexOf("http") === 0 ? location.origin : "http://127.0.0.1:9100");
+var log = document.getElementById("log");
+document.getElementById("base").textContent = BASE;
+var SAMPLE = {commands:[
+  {type:"text",data:"TEST IMPRIMANTE",align:"center",bold:true,size:2},
+  {type:"text",data:"RK3288 kiosk",align:"center"},
+  {type:"divider"},
+  {type:"text",data:"Gauche"},
+  {type:"text",data:"Droite",align:"right"},
+  {type:"text",data:"Gras",bold:true},
+  {type:"text",data:"Accents: e a u (latin1)",encoding:"latin1"},
+  {type:"divider"},
+  {type:"qrcode",data:"https://example.com",align:"center"},
+  {type:"barcode",data:"123456789012",format:"code128",align:"center"},
+  {type:"feed",lines:2},
+  {type:"cut"}
+]};
+function reset(){ document.getElementById("content").value = JSON.stringify(SAMPLE, null, 2); }
+reset();
+
+function say(m){ log.textContent = new Date().toLocaleTimeString() + "  " + m + "\n" + log.textContent; }
+
+function call(method, args){
+  return fetch(BASE + "/Printer", {method:"POST", headers:{"Content-Type":"application/json"},
+    body: JSON.stringify({method:method, args:args||{}})})
+    .then(function(r){ return r.json().then(function(j){ if(!r.ok) throw new Error(j.error||r.statusText); return j; }); });
+}
+
+function health(){
+  fetch(BASE + "/health").then(function(r){ return r.text(); }).then(function(t){
+    var s = document.getElementById("st"); s.textContent = "bridge " + t; s.className = "ok";
+  }).catch(function(e){
+    var s = document.getElementById("st"); s.textContent = "bridge injoignable"; s.className = "ko";
+    say("health: " + e.message + " (origine refusee ? service arrete ?)");
+  });
+}
+health(); setInterval(health, 5000);
+
+function scan(){
+  say("recherche...");
+  call("get").then(function(list){
+    say(list.length + " imprimante(s): " + JSON.stringify(list));
+    var el = document.getElementById("list"); el.innerHTML = "";
+    if(!list.length){ el.innerHTML = "<small>Aucune imprimante. Branche l'USB, ou appaire le Bluetooth (bluetoothctl).</small>"; return; }
+    list.forEach(function(p){
+      var d = document.createElement("div"); d.className = "pr";
+      var i = document.createElement("div");
+      i.innerHTML = "<b></b><br><small></small>";
+      i.querySelector("b").textContent = p.name || "(sans nom)";
+      i.querySelector("small").textContent = p.connectionType + " - " + p.address;
+      var b = document.createElement("button"); b.textContent = "Imprimer un test";
+      b.onclick = function(){ printTo(p.address); };
+      d.appendChild(i); d.appendChild(b); el.appendChild(d);
+    });
+  }).catch(function(e){ say("ERREUR get: " + e.message); });
+}
+
+function printTo(addr){
+  say("impression vers " + addr + "...");
+  call("print", {index: addr, content: document.getElementById("content").value})
+    .then(function(){ say("OK imprime"); }).catch(function(e){ say("ERREUR print: " + e.message); });
+}
+function net(){
+  var h = document.getElementById("host").value.trim(), p = document.getElementById("port").value.trim();
+  if(!h){ say("host manquant"); return; }
+  say("impression reseau " + h + ":" + p + "...");
+  call("printNetwork", {host:h, port:p, content: document.getElementById("content").value})
+    .then(function(){ say("OK imprime"); }).catch(function(e){ say("ERREUR printNetwork: " + e.message); });
+}
+</script>
+</body></html>
