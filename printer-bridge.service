@@ -1,0 +1,18 @@
+[Unit]
+Description=Printer bridge (local ESC/POS API for the kiosk)
+After=network.target bluetooth.service
+
+[Service]
+# root: needs raw USB (libusb) and RFCOMM access; locked to 127.0.0.1 + kiosk.conf origin.
+ExecStart=/usr/local/bin/printer-bridge
+Restart=always
+RestartSec=2
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+# extra origins: BRIDGE_ORIGINS=https://other.example (the URL= origin of /etc/kiosk/kiosk.conf is always allowed)
+EnvironmentFile=-/etc/default/printer-bridge
+
+[Install]
+WantedBy=multi-user.target

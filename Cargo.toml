@@ -1,0 +1,19 @@
+[package]
+name = "printer-bridge"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+axum = "0.7"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "time"] }
+serde_json = "1"
+base64 = "0.22"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif"] }
+rusb = { version = "0.9", features = ["vendored"] }
+ureq = { version = "2", default-features = false, features = ["tls"] }
+libc = "0.2"
+
+[profile.release]
+opt-level = "s"
+lto = true
+strip = true

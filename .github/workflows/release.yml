@@ -1,0 +1,32 @@
+name: Release (armhf)
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: cargo install cross --locked --git https://github.com/cross-rs/cross
+      - run: cargo test
+      - run: cross build --release --target armv7-unknown-linux-gnueabihf
+      - name: Package
+        run: |
+          mkdir dist
+          cp target/armv7-unknown-linux-gnueabihf/release/printer-bridge printer-bridge.service dist/
+          cp -r extension dist/extension
+          tar -czf printer-bridge-armhf-${{ github.ref_name }}.tar.gz -C dist .
+      - uses: softprops/action-gh-release@v2
+        if: startsWith(github.ref, 'refs/tags/')
+        with:
+          files: printer-bridge-armhf-*.tar.gz
+      - uses: actions/upload-artifact@v4
+        if: ${{ !startsWith(github.ref, 'refs/tags/') }}
+        with:
+          name: printer-bridge-armhf
+          path: printer-bridge-armhf-*.tar.gz
