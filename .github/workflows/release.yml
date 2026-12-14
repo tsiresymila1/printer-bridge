@@ -15,6 +15,11 @@ jobs:
       - run: cargo install cross --locked --git https://github.com/cross-rs/cross
       - run: cargo test
       - run: cross build --release --target armv7-unknown-linux-gnueabihf
+      - name: glibc must be <= 2.36 (Debian 12)
+        run: |
+          MAX=$(objdump -T target/armv7-unknown-linux-gnueabihf/release/printer-bridge | grep -o 'GLIBC_[0-9.]*' | sort -uV | tail -1)
+          echo "max glibc symbol: $MAX"
+          [ "$(printf '%s\nGLIBC_2.36\n' "$MAX" | sort -V | tail -1)" = GLIBC_2.36 ] || { echo "needs $MAX > 2.36"; exit 1; }
       - name: Package
         run: |
           mkdir dist

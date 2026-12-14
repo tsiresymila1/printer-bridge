@@ -1,0 +1,4 @@
+# Debian 12 (bookworm) ships glibc 2.36. The default cross image is newer (glibc 2.39), so pin an old one:
+# a binary links against the build host's glibc and only runs on >= that version.
+[target.armv7-unknown-linux-gnueabihf]
+image = "ghcr.io/cross-rs/armv7-unknown-linux-gnueabihf:0.2.5"
