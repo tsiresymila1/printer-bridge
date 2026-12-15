@@ -23,8 +23,8 @@
 
 <div class="card">
   <h2>1. Imprimantes détectées (USB / Bluetooth appairé)</h2>
-  <button onclick="scan()">Rechercher</button>
-  <div id="list"><small>Appuie sur « Rechercher ».</small></div>
+  <button onclick="scan()">Rechercher</button> <small>(détection automatique toutes les 3 s)</small>
+  <div id="list"><small>Recherche…</small></div>
 </div>
 
 <div class="card">
@@ -81,10 +81,15 @@ function health(){
 }
 health(); setInterval(health, 5000);
 
-function scan(){
-  say("recherche...");
+var last = null;
+// quiet = automatic poll: only redraw/log when the printer list changed (plug / unplug / pair)
+function scan(quiet){
+  if(!quiet) say("recherche...");
   call("get").then(function(list){
-    say(list.length + " imprimante(s): " + JSON.stringify(list));
+    var sig = JSON.stringify(list);
+    if(quiet && sig === last) return;
+    last = sig;
+    say(list.length + " imprimante(s): " + sig);
     var el = document.getElementById("list"); el.innerHTML = "";
     if(!list.length){ el.innerHTML = "<small>Aucune imprimante. Branche l'USB, ou appaire le Bluetooth (bluetoothctl).</small>"; return; }
     list.forEach(function(p){
@@ -97,8 +102,9 @@ function scan(){
       b.onclick = function(){ printTo(p.address); };
       d.appendChild(i); d.appendChild(b); el.appendChild(d);
     });
-  }).catch(function(e){ say("ERREUR get: " + e.message); });
+  }).catch(function(e){ if(!quiet) say("ERREUR get: " + e.message); });
 }
+scan(true); setInterval(function(){ scan(true); }, 3000);   // auto-scan + hotplug
 
 function printTo(addr){
   say("impression vers " + addr + "...");

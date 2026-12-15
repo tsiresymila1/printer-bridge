@@ -55,7 +55,11 @@ pub fn send(address: &str, data: &[u8]) -> Result<(), String> {
 }
 
 fn send_usb(vid: u16, pid: u16, data: &[u8]) -> Result<(), String> {
-    let h = rusb::open_device_with_vid_pid(vid, pid).ok_or("usb printer not found")?;
+    // look the device up ourselves so the error says WHY (unplugged vs. cannot open), not a generic "not found"
+    let dev = rusb::devices().map_err(|e| format!("usb list: {e}"))?.iter()
+        .find(|d| d.device_descriptor().map(|x| x.vendor_id() == vid && x.product_id() == pid).unwrap_or(false))
+        .ok_or_else(|| format!("usb printer {vid:04x}:{pid:04x} not found (unplugged?)"))?;
+    let h = dev.open().map_err(|e| format!("usb open {vid:04x}:{pid:04x}: {e}"))?;
     let cfg = h.device().active_config_descriptor().map_err(|e| e.to_string())?;
     let (iface, ep) = cfg.interfaces()
         .flat_map(|i| i.descriptors().collect::<Vec<_>>())
@@ -67,9 +71,9 @@ fn send_usb(vid: u16, pid: u16, data: &[u8]) -> Result<(), String> {
         })
         .ok_or("no bulk OUT endpoint")?;
     let _ = h.set_auto_detach_kernel_driver(true);
-    h.claim_interface(iface).map_err(|e| e.to_string())?;
+    h.claim_interface(iface).map_err(|e| format!("usb claim interface {iface}: {e} (another driver/process holds it?)"))?;
     for chunk in data.chunks(4096) {
-        h.write_bulk(ep, chunk, Duration::from_secs(10)).map_err(|e| e.to_string())?;
+        h.write_bulk(ep, chunk, Duration::from_secs(10)).map_err(|e| format!("usb write: {e}"))?;
     }
     Ok(())
 }
