@@ -99,7 +99,9 @@ async fn main() {
     let app = Router::new()
         .route("/health", get(|| async { "ok" }))
         .route("/events", get(events))
-        .route("/test", get(|| async { Html(include_str!("test.html")) }))
+        // the exact page of the Flutter bridge app (assets/app/index.html); default kiosk URL is http://127.0.0.1:9100/
+        .route("/", get(|| async { Html(include_str!("index.html")) }))
+        .route("/test", get(|| async { Html(include_str!("index.html")) }))
         .route("/Printer", post(printer).options(|| async {}))
         .layer(middleware::from_fn(move |req, next| guard(origins.clone(), req, next)));
     let addr = std::env::var("BRIDGE_ADDR").unwrap_or_else(|_| "127.0.0.1:9100".into());
