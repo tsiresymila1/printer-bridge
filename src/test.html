@@ -23,7 +23,7 @@
 
 <div class="card">
   <h2>1. Imprimantes détectées (USB / Bluetooth appairé)</h2>
-  <button onclick="scan()">Rechercher</button> <small>(détection automatique toutes les 3 s)</small>
+  <button onclick="scan()">Rechercher</button> <small>(liste en direct par SSE)</small>
   <div id="list"><small>Recherche…</small></div>
 </div>
 
@@ -82,29 +82,31 @@ function health(){
 health(); setInterval(health, 5000);
 
 var last = null;
-// quiet = automatic poll: only redraw/log when the printer list changed (plug / unplug / pair)
-function scan(quiet){
-  if(!quiet) say("recherche...");
-  call("get").then(function(list){
-    var sig = JSON.stringify(list);
-    if(quiet && sig === last) return;
-    last = sig;
-    say(list.length + " imprimante(s): " + sig);
-    var el = document.getElementById("list"); el.innerHTML = "";
-    if(!list.length){ el.innerHTML = "<small>Aucune imprimante. Branche l'USB, ou appaire le Bluetooth (bluetoothctl).</small>"; return; }
-    list.forEach(function(p){
-      var d = document.createElement("div"); d.className = "pr";
-      var i = document.createElement("div");
-      i.innerHTML = "<b></b><br><small></small>";
-      i.querySelector("b").textContent = p.name || "(sans nom)";
-      i.querySelector("small").textContent = p.connectionType + " - " + p.address;
-      var b = document.createElement("button"); b.textContent = "Imprimer un test";
-      b.onclick = function(){ printTo(p.address); };
-      d.appendChild(i); d.appendChild(b); el.appendChild(d);
-    });
-  }).catch(function(e){ if(!quiet) say("ERREUR get: " + e.message); });
+function render(list){
+  var sig = JSON.stringify(list);
+  if(sig === last) return;
+  last = sig;
+  say(list.length + " imprimante(s): " + sig);
+  var el = document.getElementById("list"); el.innerHTML = "";
+  if(!list.length){ el.innerHTML = "<small>Aucune imprimante. Branche l'USB, ou appaire le Bluetooth (bluetoothctl).</small>"; return; }
+  list.forEach(function(p){
+    var d = document.createElement("div"); d.className = "pr";
+    var i = document.createElement("div");
+    i.innerHTML = "<b></b><br><small></small>";
+    i.querySelector("b").textContent = p.name || "(sans nom)";
+    i.querySelector("small").textContent = p.connectionType + " - " + p.address;
+    var b = document.createElement("button"); b.textContent = "Imprimer un test";
+    b.onclick = function(){ printTo(p.address); };
+    d.appendChild(i); d.appendChild(b); el.appendChild(d);
+  });
 }
-scan(true); setInterval(function(){ scan(true); }, 3000);   // auto-scan + hotplug
+function scan(){ say("recherche..."); last = null; call("get").then(render).catch(function(e){ say("ERREUR get: " + e.message); }); }
+
+// live list: the bridge pushes it over SSE (/events) on load and on every plug/unplug/pairing
+var es = new EventSource(BASE + "/events");
+es.addEventListener("printers", function(e){ try{ render(JSON.parse(e.data)); }catch(x){ say("SSE: " + x.message); } });
+es.onopen = function(){ say("SSE connecte (liste en direct)"); };
+es.onerror = function(){ say("SSE interrompu, reconnexion automatique..."); };
 
 function printTo(addr){
   say("impression vers " + addr + "...");

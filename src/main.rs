@@ -5,7 +5,7 @@ use axum::{
     extract::Request,
     http::{header, HeaderMap, HeaderValue, Method, StatusCode},
     middleware::{self, Next},
-    response::{Html, IntoResponse, Response},
+    response::{sse::{Event, KeepAlive, Sse}, Html, IntoResponse, Response},
     routing::{get, post},
     Json, Router,
 };
@@ -50,6 +50,20 @@ async fn guard(origins: std::sync::Arc<Vec<String>>, req: Request, next: Next) -
     res
 }
 
+/// Server-sent events: pushes the printer list right away, then again whenever it changes (USB plug/unplug, BT pairing).
+async fn events() -> Sse<impl futures_util::Stream<Item = Result<Event, std::convert::Infallible>>> {
+    let stream = futures_util::stream::unfold(None::<String>, |last| async move {
+        loop {
+            let list = tokio::task::spawn_blocking(|| Value::Array(transport::list()).to_string()).await.unwrap_or_default();
+            if last.as_deref() != Some(list.as_str()) {
+                return Some((Ok(Event::default().event("printers").data(list.clone())), Some(list)));
+            }
+            tokio::time::sleep(std::time::Duration::from_secs(2)).await; // ponytail: polls per client; udev/netlink hotplug if it ever matters
+        }
+    });
+    Sse::new(stream).keep_alive(KeepAlive::default())
+}
+
 async fn printer(_: HeaderMap, Json(body): Json<Value>) -> impl IntoResponse {
     let r = tokio::task::spawn_blocking(move || call(&body)).await.unwrap_or_else(|e| Err(e.to_string()));
     match r {
@@ -84,6 +98,7 @@ async fn main() {
     eprintln!("allowed origins: {origins:?}");
     let app = Router::new()
         .route("/health", get(|| async { "ok" }))
+        .route("/events", get(events))
         .route("/test", get(|| async { Html(include_str!("test.html")) }))
         .route("/Printer", post(printer).options(|| async {}))
         .layer(middleware::from_fn(move |req, next| guard(origins.clone(), req, next)));
