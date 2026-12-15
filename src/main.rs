@@ -51,14 +51,32 @@ async fn guard(origins: std::sync::Arc<Vec<String>>, req: Request, next: Next) -
 }
 
 /// Server-sent events: pushes the printer list right away, then again whenever it changes (USB plug/unplug, BT pairing).
+/// A printer that vanishes stays listed for GRACE: the on-board hub of some tablets drops ports for a few seconds at a time
+/// and the page would otherwise blink.
 async fn events() -> Sse<impl futures_util::Stream<Item = Result<Event, std::convert::Infallible>>> {
-    let stream = futures_util::stream::unfold(None::<String>, |last| async move {
+    use std::{collections::HashMap, time::{Duration, Instant}};
+    const GRACE: Duration = Duration::from_secs(8);
+    type Seen = HashMap<String, (Value, Instant)>;
+    let stream = futures_util::stream::unfold((Seen::new(), None::<String>), |(mut seen, last)| async move {
         loop {
-            let list = tokio::task::spawn_blocking(|| Value::Array(transport::list()).to_string()).await.unwrap_or_default();
-            if last.as_deref() != Some(list.as_str()) {
-                return Some((Ok(Event::default().event("printers").data(list.clone())), Some(list)));
+            let list = tokio::task::spawn_blocking(transport::list).await.unwrap_or_default();
+            let now = Instant::now();
+            for p in list {
+                let addr = p["address"].as_str().unwrap_or("").to_string();
+                // when the device could not be opened the name falls back to "USB vid:pid": keep the real name seen before
+                let keep_old = p["name"].as_str().map_or(false, |n| n.starts_with("USB "))
+                    && seen.get(&addr).map_or(false, |(o, _)| !o["name"].as_str().unwrap_or("USB ").starts_with("USB "));
+                let v = if keep_old { seen[&addr].0.clone() } else { p };
+                seen.insert(addr, (v, now));
             }
-            tokio::time::sleep(std::time::Duration::from_secs(2)).await; // ponytail: polls per client; udev/netlink hotplug if it ever matters
+            seen.retain(|_, (_, t)| now.duration_since(*t) < GRACE);
+            let mut out: Vec<(&String, &Value)> = seen.iter().map(|(k, (v, _))| (k, v)).collect();
+            out.sort_by(|a, b| a.0.cmp(b.0));
+            let json = Value::Array(out.into_iter().map(|(_, v)| v.clone()).collect()).to_string();
+            if last.as_deref() != Some(json.as_str()) {
+                return Some((Ok(Event::default().event("printers").data(json.clone())), (seen, Some(json))));
+            }
+            tokio::time::sleep(Duration::from_millis(1500)).await; // ponytail: polls per client; udev/netlink hotplug if it ever matters
         }
     });
     Sse::new(stream).keep_alive(KeepAlive::default())

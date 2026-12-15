@@ -54,13 +54,31 @@ pub fn send(address: &str, data: &[u8]) -> Result<(), String> {
     }
 }
 
+/// The on-board USB hub of some tablets drops ports repeatedly ("disabled by hub"): the printer vanishes and is back
+/// a few seconds later. Retry until it is back and accepts the first chunk. A failure AFTER bytes were accepted is not
+/// retried: the printer may already have printed part of the ticket and a retry would print it twice.
 fn send_usb(vid: u16, pid: u16, data: &[u8]) -> Result<(), String> {
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    loop {
+        match try_send_usb(vid, pid, data) {
+            Ok(()) => return Ok(()),
+            Err((e, started)) => {
+                if started || std::time::Instant::now() >= deadline { return Err(e); }
+                std::thread::sleep(Duration::from_millis(400));
+            }
+        }
+    }
+}
+
+/// Err((message, bytes_already_accepted)).
+fn try_send_usb(vid: u16, pid: u16, data: &[u8]) -> Result<(), (String, bool)> {
+    let f = |e: String| (e, false);
     // look the device up ourselves so the error says WHY (unplugged vs. cannot open), not a generic "not found"
-    let dev = rusb::devices().map_err(|e| format!("usb list: {e}"))?.iter()
+    let dev = rusb::devices().map_err(|e| f(format!("usb list: {e}")))?.iter()
         .find(|d| d.device_descriptor().map(|x| x.vendor_id() == vid && x.product_id() == pid).unwrap_or(false))
-        .ok_or_else(|| format!("usb printer {vid:04x}:{pid:04x} not found (unplugged?)"))?;
-    let h = dev.open().map_err(|e| format!("usb open {vid:04x}:{pid:04x}: {e}"))?;
-    let cfg = h.device().active_config_descriptor().map_err(|e| e.to_string())?;
+        .ok_or_else(|| f(format!("usb printer {vid:04x}:{pid:04x} not found (unplugged?)")))?;
+    let h = dev.open().map_err(|e| f(format!("usb open {vid:04x}:{pid:04x}: {e}")))?;
+    let cfg = h.device().active_config_descriptor().map_err(|e| f(e.to_string()))?;
     let (iface, ep) = cfg.interfaces()
         .flat_map(|i| i.descriptors().collect::<Vec<_>>())
         .filter(|d| d.class_code() == 7)
@@ -69,11 +87,13 @@ fn send_usb(vid: u16, pid: u16, data: &[u8]) -> Result<(), String> {
                 .find(|e| e.direction() == rusb::Direction::Out && e.transfer_type() == rusb::TransferType::Bulk)
                 .map(|e| (d.interface_number(), e.address()))
         })
-        .ok_or("no bulk OUT endpoint")?;
+        .ok_or_else(|| f("no bulk OUT endpoint".into()))?;
     let _ = h.set_auto_detach_kernel_driver(true);
-    h.claim_interface(iface).map_err(|e| format!("usb claim interface {iface}: {e} (another driver/process holds it?)"))?;
+    h.claim_interface(iface).map_err(|e| f(format!("usb claim interface {iface}: {e} (another driver/process holds it?)")))?;
+    let mut started = false;
     for chunk in data.chunks(4096) {
-        h.write_bulk(ep, chunk, Duration::from_secs(10)).map_err(|e| format!("usb write: {e}"))?;
+        h.write_bulk(ep, chunk, Duration::from_secs(10)).map_err(|e| (format!("usb write: {e}"), started))?;
+        started = true;
     }
     Ok(())
 }
