@@ -18,6 +18,34 @@
     },
   };
 
+  // Serial port (ticket kiosk). Not part of the Flutter js_bridge.js: bridge-only API.
+  //   WebSerial.list()                      -> ["/dev/kiosque", "/dev/ttyUSB0", ...]
+  //   WebSerial.write(data, {port, baud})   data: string or Uint8Array/array of bytes
+  //   var stop = WebSerial.listen(function (bytes, text) {...}, {port, baud}, function (status) {...})
+  function call(method, args) { return window.flutter_inappwebview.callHandler("Serial", { method: method, args: args || {} }); }
+  window.WebSerial = {
+    list: function () { return call("list"); },
+    write: function (data, opts) {
+      var bytes = typeof data === "string" ? new TextEncoder().encode(data) : Uint8Array.from(data);
+      var bin = "";
+      for (var i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+      return call("write", { data: btoa(bin), port: opts && opts.port, baud: opts && opts.baud });
+    },
+    listen: function (onData, opts, onStatus) {
+      var q = new URLSearchParams();
+      if (opts && opts.port) q.set("port", opts.port);
+      if (opts && opts.baud) q.set("baud", opts.baud);
+      var es = new EventSource(BASE + "/serial/events?" + q);
+      var dec = new TextDecoder();
+      es.addEventListener("data", function (e) {
+        var bytes = Uint8Array.from(atob(e.data), function (c) { return c.charCodeAt(0); });
+        onData(bytes, dec.decode(bytes, { stream: true }));
+      });
+      if (onStatus) es.addEventListener("status", function (e) { onStatus(JSON.parse(e.data)); });
+      return function () { es.close(); };
+    },
+  };
+
   function listen() {
     try {
       var es = new EventSource(BASE + "/events");   // reconnects by itself; first message = current list

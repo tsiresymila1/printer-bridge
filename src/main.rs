@@ -1,14 +1,16 @@
 mod escpos;
+mod serial;
 mod transport;
 
 use axum::{
-    extract::Request,
+    extract::{Query, Request},
     http::{header, HeaderMap, HeaderValue, Method, StatusCode},
     middleware::{self, Next},
     response::{sse::{Event, KeepAlive, Sse}, Html, IntoResponse, Response},
     routing::{get, post},
     Json, Router,
 };
+use base64::Engine;
 use serde_json::{json, Value};
 
 /// Origins allowed to call us: origin of URL= in kiosk.conf, plus BRIDGE_ORIGINS (comma list).
@@ -82,6 +84,74 @@ async fn events() -> Sse<impl futures_util::Stream<Item = Result<Event, std::con
     Sse::new(stream).keep_alive(KeepAlive::default())
 }
 
+/// POST /Serial {method: "list" | "write", args: {port?, baud?, data (base64)}}
+fn serial_call(body: &Value) -> Result<Value, String> {
+    let args = &body["args"];
+    match body["method"].as_str().unwrap_or("") {
+        "list" => Ok(json!(serial::list())),
+        "write" => {
+            let data = base64::engine::general_purpose::STANDARD
+                .decode(args["data"].as_str().ok_or("missing data")?).map_err(|e| e.to_string())?;
+            serial::open(&serial_path(args["port"].as_str())?, args["baud"].as_u64())?.write(&data)?;
+            Ok(json!(data.len()))
+        }
+        m => Err(format!("unknown method {m}")),
+    }
+}
+
+fn serial_path(asked: Option<&str>) -> Result<String, String> {
+    asked.filter(|s| !s.is_empty()).map(String::from)
+        .or_else(|| serial::list().into_iter().next())
+        .ok_or("no serial port found (is the adapter plugged?)".into())
+}
+
+async fn serial_http(Json(body): Json<Value>) -> impl IntoResponse {
+    let r = tokio::task::spawn_blocking(move || serial_call(&body)).await.unwrap_or_else(|e| Err(e.to_string()));
+    match r {
+        Ok(v) => (StatusCode::OK, Json(v)),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error": e}))),
+    }
+}
+
+/// GET /serial/events?port=&baud= : "status" {open, port | error} and "data" (base64) events. Reopens after an unplug.
+async fn serial_events(Query(q): Query<std::collections::HashMap<String, String>>) -> Sse<impl futures_util::Stream<Item = Result<Event, std::convert::Infallible>>> {
+    use std::time::Duration;
+    use tokio::sync::broadcast::{error::RecvError, Receiver};
+    let port = q.get("port").cloned();
+    let baud = q.get("baud").and_then(|b| b.parse::<u64>().ok());
+    let state = (None::<Receiver<Vec<u8>>>, String::new());
+    let stream = futures_util::stream::unfold(state, move |(mut rx, mut last_error)| {
+        let port = port.clone();
+        async move {
+            let status = |v: Value| Ok(Event::default().event("status").data(v.to_string()));
+            loop {
+                if let Some(r) = rx.as_mut() {
+                    match r.recv().await {
+                        Ok(chunk) if !chunk.is_empty() => {
+                            let b64 = base64::engine::general_purpose::STANDARD.encode(chunk);
+                            return Some((Ok(Event::default().event("data").data(b64)), (rx, last_error)));
+                        }
+                        Err(RecvError::Lagged(_)) => continue,
+                        _ => return Some((status(json!({"open": false, "error": "port closed"})), (None, "port closed".into()))),
+                    }
+                }
+                let opened = serial_path(port.as_deref()).and_then(|p| serial::open(&p, baud).map(|h| (p, h)));
+                match opened {
+                    Ok((p, h)) => return Some((status(json!({"open": true, "port": p})), (Some(h.rx.subscribe()), String::new()))),
+                    Err(e) => {
+                        if e != last_error {
+                            last_error = e.clone();
+                            return Some((status(json!({"open": false, "error": e})), (None, last_error)));
+                        }
+                        tokio::time::sleep(Duration::from_secs(2)).await;
+                    }
+                }
+            }
+        }
+    });
+    Sse::new(stream).keep_alive(KeepAlive::default())
+}
+
 async fn printer(_: HeaderMap, Json(body): Json<Value>) -> impl IntoResponse {
     let r = tokio::task::spawn_blocking(move || call(&body)).await.unwrap_or_else(|e| Err(e.to_string()));
     match r {
@@ -117,6 +187,8 @@ async fn main() {
     let app = Router::new()
         .route("/health", get(|| async { "ok" }))
         .route("/events", get(events))
+        .route("/Serial", post(serial_http).options(|| async {}))
+        .route("/serial/events", get(serial_events))
         // the exact page of the Flutter bridge app (assets/app/index.html); default kiosk URL is http://127.0.0.1:9100/
         .route("/", get(|| async { Html(include_str!("index.html")) }))
         .route("/test", get(|| async { Html(include_str!("index.html")) }))
