@@ -1,0 +1,103 @@
+<!doctype html>
+<html lang="fr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Port série</title>
+<style>
+  *{box-sizing:border-box}
+  html,body{height:100%;margin:0}
+  body{display:flex;flex-direction:column;gap:8px;padding:10px;font-family:sans-serif;background:#f3f5f8;color:#1b2430}
+  .row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+  select,input,button{font-size:1.1rem;padding:.55rem .7rem;border:1px solid #b9c2cf;border-radius:8px;background:#fff;color:inherit}
+  button{background:#185a9d;color:#fff;border:0;font-weight:600}
+  button.sec{background:#e3e8ef;color:#1b2430}
+  #text{flex:1;min-width:180px}
+  #st{padding:3px 12px;border-radius:12px;background:#ddd}
+  #st.ok{background:#bdebc9} #st.ko{background:#f5c2c2}
+  pre{flex:1;min-height:90px;margin:0;overflow:auto;background:#101820;color:#cfe9d4;padding:10px;border-radius:8px;font-size:.95rem;white-space:pre-wrap;word-break:break-all}
+</style></head>
+<body>
+<div class="row">
+  <label>Port <select id="port"></select></label>
+  <button class="sec" onclick="ports()">Actualiser</button>
+  <label>Vitesse <select id="baud"></select></label>
+  <button id="go" onclick="toggle()">Connecter</button>
+  <span id="st">déconnecté</span>
+</div>
+<div class="row">
+  <input id="text" placeholder="Texte à envoyer (ou octets hexa : 1B 40 0A)">
+  <select id="end"><option value="">rien</option><option value="\r">CR</option><option value="\n">LF</option><option value="\r\n" selected>CR+LF</option></select>
+  <label><input type="checkbox" id="hexsend"> envoi hexa</label>
+  <button onclick="send()">Envoyer</button>
+</div>
+<div class="row">
+  <label><input type="checkbox" id="hexview"> afficher en hexa</label>
+  <button class="sec" onclick="log.textContent=''">Effacer</button>
+</div>
+<pre id="log"></pre>
+
+<script>
+var $ = function(id){ return document.getElementById(id); }, log = $("log"), es = null;
+[1200,2400,4800,9600,19200,38400,57600,115200,230400].forEach(function(b){ $("baud").add(new Option(b, b)); });
+$("baud").value = localStorage.getItem("baud") || "9600";
+
+function say(dir, msg){
+  var line = document.createElement("div");
+  line.textContent = new Date().toLocaleTimeString() + " " + dir + " " + msg;
+  log.appendChild(line);
+  while (log.childNodes.length > 500) log.removeChild(log.firstChild); // keep the kiosk light
+  log.scrollTop = log.scrollHeight;
+}
+function hex(bytes){ return Array.from(bytes, function(b){ return ("0" + b.toString(16)).slice(-2).toUpperCase(); }).join(" "); }
+function visible(bytes){ return new TextDecoder().decode(bytes).replace(/\r/g, "\\r").replace(/\n/g, "\\n"); }
+function status(text, cls){ $("st").textContent = text; $("st").className = cls || ""; }
+function call(method, args){
+  return fetch("/Serial", {method:"POST", headers:{"Content-Type":"application/json"}, body: JSON.stringify({method:method, args:args||{}})})
+    .then(function(r){ return r.json().then(function(j){ if(!r.ok) throw new Error(j.error || r.statusText); return j; }); });
+}
+function ports(){
+  var keep = $("port").value;
+  call("list").then(function(list){
+    $("port").length = 0; $("port").add(new Option("automatique", ""));
+    list.forEach(function(p){ $("port").add(new Option(p, p)); });
+    if (list.indexOf(keep) >= 0) $("port").value = keep;
+    say("·", list.length ? "ports : " + list.join(", ") : "aucun port série détecté");
+  }).catch(function(e){ say("!", e.message); });
+}
+function disconnect(){ if(es) es.close(); es = null; $("go").textContent = "Connecter"; status("déconnecté"); }
+function toggle(){
+  if (es) return disconnect();
+  localStorage.setItem("baud", $("baud").value);
+  es = new EventSource("/serial/events?" + new URLSearchParams({port: $("port").value, baud: $("baud").value}));
+  $("go").textContent = "Déconnecter"; status("connexion…");
+  es.addEventListener("data", function(e){
+    var bytes = Uint8Array.from(atob(e.data), function(c){ return c.charCodeAt(0); });
+    say("←", $("hexview").checked ? hex(bytes) : visible(bytes));
+  });
+  es.addEventListener("status", function(e){
+    var s = JSON.parse(e.data);
+    if (s.open) { status(s.port + " @ " + $("baud").value, "ok"); say("·", "ouvert : " + s.port); }
+    else { status("fermé", "ko"); say("!", s.error); }
+  });
+  es.onerror = function(){ status("bridge injoignable", "ko"); };
+}
+$("baud").onchange = $("port").onchange = function(){ if (es) { disconnect(); toggle(); } };
+
+function send(){
+  var t = $("text").value, bytes;
+  if ($("hexsend").checked) {
+    var clean = t.replace(/0x|[\s,:]/gi, "");
+    if (!clean || clean.length % 2 || /[^0-9a-f]/i.test(clean)) return say("!", "hexa invalide : " + t);
+    bytes = Uint8Array.from(clean.match(/../g), function(h){ return parseInt(h, 16); });
+  } else {
+    var end = $("end").value.replace("\\r", "\r").replace("\\n", "\n");
+    bytes = new TextEncoder().encode(t + end);
+  }
+  if (!bytes.length) return;
+  var bin = ""; bytes.forEach(function(b){ bin += String.fromCharCode(b); });
+  call("write", {data: btoa(bin), port: $("port").value, baud: Number($("baud").value)})
+    .then(function(){ say("→", $("hexview").checked || $("hexsend").checked ? hex(bytes) : visible(bytes)); })
+    .catch(function(e){ say("!", e.message); });
+}
+$("text").addEventListener("keydown", function(e){ if (e.key === "Enter") send(); });
+ports();
+</script>
+</body></html>

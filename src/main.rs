@@ -189,6 +189,7 @@ async fn main() {
         .route("/events", get(events))
         .route("/Serial", post(serial_http).options(|| async {}))
         .route("/serial/events", get(serial_events))
+        .route("/serial", get(|| async { Html(include_str!("serial.html")) })) // serial console for the ticket kiosk
         // the exact page of the Flutter bridge app (assets/app/index.html); default kiosk URL is http://127.0.0.1:9100/
         .route("/", get(|| async { Html(include_str!("index.html")) }))
         .route("/test", get(|| async { Html(include_str!("index.html")) }))
