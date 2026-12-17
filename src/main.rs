@@ -180,6 +180,11 @@ fn call(body: &Value) -> Result<Value, String> {
     }
 }
 
+/// The Flutter app's own index.html (kept byte-identical in src/), plus the serial console below its buttons.
+fn main_page() -> String {
+    include_str!("index.html").replacen("</body>", "<h2>Port s\u{e9}rie</h2>\n<iframe src=\"/serial\" style=\"width:100%;height:460px;border:1px solid #999;border-radius:4px\"></iframe>\n</body>", 1)
+}
+
 #[tokio::main]
 async fn main() {
     let origins = std::sync::Arc::new(allowed_origins());
@@ -191,8 +196,8 @@ async fn main() {
         .route("/serial/events", get(serial_events))
         .route("/serial", get(|| async { Html(include_str!("serial.html")) })) // serial console for the ticket kiosk
         // the exact page of the Flutter bridge app (assets/app/index.html); default kiosk URL is http://127.0.0.1:9100/
-        .route("/", get(|| async { Html(include_str!("index.html")) }))
-        .route("/test", get(|| async { Html(include_str!("index.html")) }))
+        .route("/", get(|| async { Html(main_page()) }))
+        .route("/test", get(|| async { Html(main_page()) }))
         .route("/Printer", post(printer).options(|| async {}))
         .layer(middleware::from_fn(move |req, next| guard(origins.clone(), req, next)));
     let addr = std::env::var("BRIDGE_ADDR").unwrap_or_else(|_| "127.0.0.1:9100".into());
