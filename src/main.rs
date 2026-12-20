@@ -152,6 +152,54 @@ async fn serial_events(Query(q): Query<std::collections::HashMap<String, String>
     Sse::new(stream).keep_alive(KeepAlive::default())
 }
 
+/// Display mode (desktop <-> kiosk). Only the bridge's OWN page may ask: a remote site shown in the kiosk must not be able to
+/// leave it (the desktop session has passwordless sudo). The switch runs a moment later so this answer reaches the page first.
+fn own_origin(h: &HeaderMap) -> bool {
+    let port = std::env::var("BRIDGE_ADDR").ok().and_then(|a| a.rsplit(':').next().map(String::from)).unwrap_or_else(|| "9100".into());
+    h.get(header::ORIGIN).and_then(|v| v.to_str().ok())
+        .is_some_and(|o| o == format!("http://127.0.0.1:{port}") || o == format!("http://localhost:{port}"))
+}
+
+fn current_mode() -> String {
+    let bin = std::env::var("BRIDGE_SYSTEMCTL").unwrap_or_else(|_| "systemctl".into());
+    let active = std::process::Command::new(bin).args(["is-active", "kiosk.target"]).output()
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim() == "active").unwrap_or(false);
+    (if active { "kiosk" } else { "desktop" }).into()
+}
+
+fn mode_call(body: &Value) -> Result<Value, String> {
+    match body["method"].as_str().unwrap_or("") {
+        "get" => Ok(json!({"mode": current_mode()})),
+        "set" => {
+            let want = body["args"]["mode"].as_str().unwrap_or("");
+            if want != "kiosk" && want != "desktop" { return Err("mode must be \"kiosk\" or \"desktop\"".into()); }
+            if current_mode() == want { return Ok(json!({"mode": want, "changing": false})); }
+            let bin = std::env::var("BRIDGE_MODE_BIN").unwrap_or_else(|_| "/usr/local/sbin/mode".into());
+            let target = want.to_string();
+            std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_millis(1200));
+                match std::process::Command::new(&bin).args([target.as_str(), "--now"]).status() {
+                    Ok(st) if st.success() => {}
+                    Ok(st) => eprintln!("mode {target}: {st}"),
+                    Err(e) => eprintln!("mode {target}: {e}"),
+                }
+            });
+            Ok(json!({"mode": want, "changing": true}))
+        }
+        m => Err(format!("unknown method {m}")),
+    }
+}
+
+async fn mode_http(headers: HeaderMap, Json(body): Json<Value>) -> impl IntoResponse {
+    if !own_origin(&headers) {
+        return (StatusCode::FORBIDDEN, Json(json!({"error": "only the bridge's own page may change the mode"})));
+    }
+    match tokio::task::spawn_blocking(move || mode_call(&body)).await.unwrap_or_else(|e| Err(e.to_string())) {
+        Ok(v) => (StatusCode::OK, Json(v)),
+        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({"error": e}))),
+    }
+}
+
 async fn printer(_: HeaderMap, Json(body): Json<Value>) -> impl IntoResponse {
     let r = tokio::task::spawn_blocking(move || call(&body)).await.unwrap_or_else(|e| Err(e.to_string()));
     match r {
@@ -182,8 +230,35 @@ fn call(body: &Value) -> Result<Value, String> {
 
 /// The Flutter app's own index.html (kept byte-identical in src/), plus the serial console below its buttons.
 fn main_page() -> String {
-    include_str!("index.html").replacen("</body>", "<h2>Port s\u{e9}rie</h2>\n<iframe src=\"/serial\" style=\"width:100%;height:460px;border:1px solid #999;border-radius:4px\"></iframe>\n</body>", 1)
+    let extra = format!("<h2>Port s\u{e9}rie</h2>\n<iframe src=\"/serial\" style=\"width:100%;height:460px;border:1px solid #999;border-radius:4px\"></iframe>\n{MODE_SNIPPET}\n");
+    include_str!("index.html").replacen("</body>", &format!("{extra}</body>"), 1)
 }
+
+/// Button to switch desktop <-> kiosk (talks to POST /Mode on the same origin).
+const MODE_SNIPPET: &str = r#"<h2>Mode d'affichage</h2>
+<p id="modeinfo">...</p>
+<button id="modebtn" style="padding:12px;font-weight:bold;font-size:14px" disabled>...</button>
+<script>
+(function () {
+  var info = document.getElementById("modeinfo"), btn = document.getElementById("modebtn"), cur = null;
+  function post(method, args) {
+    return fetch("/Mode", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ method: method, args: args || {} }) })
+      .then(function (r) { return r.json().then(function (j) { if (!r.ok) throw new Error(j.error || r.statusText); return j; }); });
+  }
+  function show(m) {
+    cur = m; var k = m === "kiosk";
+    info.textContent = "Mode actuel : " + (k ? "kiosque (plein écran)" : "bureau (XFCE)");
+    btn.textContent = k ? "Passer en mode bureau" : "Passer en mode kiosque"; btn.disabled = false;
+  }
+  post("get").then(function (j) { show(j.mode); }).catch(function (e) { info.textContent = "Mode indisponible : " + e.message; });
+  btn.onclick = function () {
+    var next = cur === "kiosk" ? "desktop" : "kiosk";
+    if (!confirm("Passer en mode " + (next === "kiosk" ? "kiosque" : "bureau") + " ? L'écran va se relancer et ce choix reste après un redémarrage.")) return;
+    btn.disabled = true; info.textContent = "Changement en cours... l'écran va se relancer.";
+    post("set", { mode: next }).catch(function (e) { info.textContent = "Erreur : " + e.message; btn.disabled = false; });
+  };
+})();
+</script>"#;
 
 #[tokio::main]
 async fn main() {
@@ -199,7 +274,36 @@ async fn main() {
         .route("/", get(|| async { Html(main_page()) }))
         .route("/test", get(|| async { Html(main_page()) }))
         .route("/Printer", post(printer).options(|| async {}))
+        .route("/Mode", post(mode_http).options(|| async {}))
         .layer(middleware::from_fn(move |req, next| guard(origins.clone(), req, next)));
     let addr = std::env::var("BRIDGE_ADDR").unwrap_or_else(|_| "127.0.0.1:9100".into());
     axum::serve(tokio::net::TcpListener::bind(&addr).await.unwrap(), app).await.unwrap();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn with_origin(o: &str) -> HeaderMap { let mut h = HeaderMap::new(); h.insert(header::ORIGIN, o.parse().unwrap()); h }
+
+    #[test]
+    fn only_the_bridges_own_page_may_switch_mode() {
+        assert!(own_origin(&with_origin("http://127.0.0.1:9100")));
+        assert!(own_origin(&with_origin("http://localhost:9100")));
+        for bad in ["https://totelepep.mu", "http://127.0.0.1:9101", "null", "http://evil.example"] { assert!(!own_origin(&with_origin(bad)), "{bad}"); }
+        assert!(!own_origin(&HeaderMap::new()), "no Origin header must be refused");
+    }
+
+    #[test]
+    fn mode_values_are_validated() {
+        assert!(mode_call(&json!({"method":"set","args":{"mode":"reboot"}})).is_err());
+        assert!(mode_call(&json!({"method":"set","args":{}})).is_err());
+        assert!(mode_call(&json!({"method":"nope"})).is_err());
+    }
+
+    #[test]
+    fn page_keeps_the_flutter_html_and_adds_the_button() {
+        let p = main_page();
+        assert!(p.contains("DEVICE INTERFACE") && p.contains("id=\"modebtn\"") && p.contains("src=\"/serial\""));
+        assert_eq!(p.matches("</body>").count(), 1);
+    }
 }
